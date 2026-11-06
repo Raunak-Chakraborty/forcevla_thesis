@@ -21,6 +21,7 @@ import numpy as np
 import torch
 
 from openpi.training import data_loader as original
+from openpi.models import model as _model
 
 from openpi.training.forcevla_replay import (
     ReplayBatchSampler,
@@ -126,6 +127,50 @@ class SeededSampleDataset(torch.utils.data.Dataset):
             torch.random.set_rng_state(torch_state)
 
 
+class ActionValidityDataset(torch.utils.data.Dataset):
+    """Preserve LeRobot action_is_pad before repacking discards it."""
+
+    def __init__(self, transformed):
+        if not isinstance(transformed, original.TransformedDataset):
+            raise TypeError("Expected original TransformedDataset")
+        self.transformed = transformed
+
+    def __len__(self):
+        return len(self.transformed)
+
+    def __getitem__(self, index):
+        raw = self.transformed._dataset[index]
+        if "action_is_pad" not in raw:
+            raise KeyError("Raw LeRobot action_is_pad missing")
+
+        pad = np.asarray(raw["action_is_pad"], dtype=np.bool_)
+        result = self.transformed._transform(raw)
+        actions = np.asarray(result["actions"])
+
+        if actions.ndim != 2 or actions.shape[1] != 32:
+            raise ValueError("Unexpected transformed action dimensions")
+        if pad.shape != (actions.shape[0],):
+            raise ValueError("Action padding shape mismatch")
+        if not np.any(~pad):
+            raise ValueError("Sample has zero valid action steps")
+        if "action_valid_mask" in result:
+            raise RuntimeError("Duplicate action_valid_mask")
+
+        result["action_valid_mask"] = ~pad
+        return result
+
+
+class MaskedReplayDataLoader(original.DataLoaderImpl):
+    """Return observation, actions, and the sharded validity mask."""
+
+    def __iter__(self):
+        for batch in self._data_loader:
+            mask = batch["action_valid_mask"]
+            if mask.shape != batch["actions"].shape[:2]:
+                raise ValueError("Invalid batch mask shape")
+            yield _model.Observation.from_dict(batch), batch["actions"], mask
+
+
 class ReplayArrayLoader:
     """Adapter matching the original ForceVLA DataLoader."""
 
@@ -208,6 +253,7 @@ def create_replay_data_loader(
         dataset,
         data_config,
     )
+    dataset = ActionValidityDataset(dataset)
 
     if len(dataset) != contract.dataset_size:
         raise RuntimeError(
@@ -264,7 +310,7 @@ def create_replay_data_loader(
         sharding,
     )
 
-    return original.DataLoaderImpl(
+    return MaskedReplayDataLoader(
         data_config,
         adapter,
     )
