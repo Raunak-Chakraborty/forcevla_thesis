@@ -383,7 +383,21 @@ class Pi0_Guidance(_model.BaseModel):
             limoe_action_tokens
             + suffix_out[:, -self.action_horizon :]
         )
-        return jnp.mean(jnp.square(v_t[..., :7] - u_t[..., :7]), axis=-1)
+        # Thesis: semantic 7D loss, with gripper and near-term weighting.
+        squared_error = jnp.square(v_t[..., :7] - u_t[..., :7])
+        channel_weights = jnp.array(
+            [1., 1., 1., 1., 1., 1., 2.],
+            dtype=squared_error.dtype,
+        )
+        per_step_loss = (
+            jnp.sum(squared_error * channel_weights, axis=-1)
+            / jnp.sum(channel_weights)
+        )
+        temporal_weights = jnp.linspace(
+            1.5, 0.5, self.action_horizon,
+            dtype=per_step_loss.dtype,
+        )
+        return per_step_loss * temporal_weights
 
     @override
     def sample_actions(
