@@ -383,7 +383,7 @@ class Pi0_Guidance(_model.BaseModel):
             limoe_action_tokens
             + suffix_out[:, -self.action_horizon :]
         )
-        return jnp.mean(jnp.square(v_t - u_t), axis=-1)
+        return jnp.mean(jnp.square(v_t[..., :7] - u_t[..., :7]), axis=-1)
 
     @override
     def sample_actions(
